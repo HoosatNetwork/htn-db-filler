@@ -96,8 +96,35 @@ class VirtualChainProcessor(object):
                 # use synchronize_session=False for bulk update
                 total += s.query(Transaction).filter(Transaction.accepting_block_hash.in_(chunk)) \
                     .update({'is_accepted': False, 'accepting_block_hash': None}, synchronize_session=False)
+                # these blocks have left the selected parent chain
+                s.query(Block).filter(Block.hash.in_(chunk), Block.is_chain_block.is_(True)) \
+                    .update({'is_chain_block': False}, synchronize_session=False)
             s.commit()
         return total
+
+    @staticmethod
+    def _update_chain_flags(s, chain_hashes, chunk_size=500):
+        """
+        Keeps blocks.is_chain_block in step with the virtual chain for the given chain blocks:
+        True for the chain blocks themselves, False for the other members of their merge sets.
+        A merge set member other than the selected parent is never a chain block. Only rows
+        whose flag differs are written. Runs in the caller's database transaction.
+        """
+        for i in range(0, len(chain_hashes), chunk_size):
+            chunk = chain_hashes[i:i + chunk_size]
+            rows = s.query(Block.selected_parent_hash, Block.merge_set_blues_hashes, Block.merge_set_reds_hashes) \
+                .filter(Block.hash.in_(chunk)).all()
+            not_chain = set()
+            for selected_parent, blues, reds in rows:
+                not_chain.update(h for h in (blues or []) if h != selected_parent)
+                not_chain.update(h for h in (reds or []) if h != selected_parent)
+            not_chain.difference_update(chunk)
+            s.query(Block).filter(Block.hash.in_(chunk), Block.is_chain_block.isnot(True)) \
+                .update({'is_chain_block': True}, synchronize_session=False)
+            not_chain = list(not_chain)
+            for j in range(0, len(not_chain), chunk_size):
+                s.query(Block).filter(Block.hash.in_(not_chain[j:j + chunk_size]), Block.is_chain_block.is_(True)) \
+                    .update({'is_chain_block': False}, synchronize_session=False)
 
     @staticmethod
     def _accept_batch(batch, new_start_hash, chunk_size=500):
@@ -111,6 +138,7 @@ class VirtualChainProcessor(object):
                     count_tx += s.query(Transaction).filter(Transaction.transaction_id.in_(chunk)) \
                         .update({'is_accepted': True, 'accepting_block_hash': accepting_block_hash},
                                 synchronize_session=False)
+            VirtualChainProcessor._update_chain_flags(s, [accepting_block_hash for accepting_block_hash, _ in batch])
             s.commit()
         KeyValueStore.set("vspc_last_start_hash", new_start_hash)
         return count_tx
