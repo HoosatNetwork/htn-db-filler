@@ -19,7 +19,9 @@ class Transaction(Base):
 
 Index("block_time_idx", Transaction.block_time)
 Index("idx_accepting_block", Transaction.accepting_block_hash)
-Index("idx_block_hash", Transaction.block_hash)
+# GIN, not btree: a btree entry cannot hold the array of a transaction that is
+# included in about 40 or more blocks, and array lookups (@>, &&) need GIN anyway.
+Index("idx_block_hash", Transaction.block_hash, postgresql_using="gin")
 
 
 class TransactionOutput(Base):
