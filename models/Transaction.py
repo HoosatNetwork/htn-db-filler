@@ -26,7 +26,7 @@ Index("idx_block_hash", Transaction.block_hash, postgresql_using="gin")
 
 class TransactionOutput(Base):
     __tablename__ = 'transactions_outputs'
-    id = Column(Integer, primary_key=True)
+    id = Column(BigInteger, primary_key=True)
     transaction_id = Column(String)
     index = Column(Integer)
     amount = Column(BigInteger)
@@ -43,7 +43,7 @@ Index("tx_id_and_index", TransactionOutput.transaction_id, TransactionOutput.ind
 
 class TransactionInput(Base):
     __tablename__ = 'transactions_inputs'
-    id = Column(Integer, primary_key=True)
+    id = Column(BigInteger, primary_key=True)
     transaction_id = Column(String)
     index = Column(Integer)
 
