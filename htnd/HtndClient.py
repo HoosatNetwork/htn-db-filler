@@ -21,9 +21,11 @@ class HtndClient(object):
     async def ping(self):
         try:
             info = await self.request("getInfoRequest")
+            # The answer is converted without default values, so a false flag is simply
+            # missing from it: a node that is still syncing sends no isSynced at all.
             self.server_version = info["getInfoResponse"]["serverVersion"]
-            self.is_utxo_indexed = info["getInfoResponse"]["isUtxoIndexed"]
-            self.is_synced = info["getInfoResponse"]["isSynced"]
+            self.is_utxo_indexed = info["getInfoResponse"].get("isUtxoIndexed", False)
+            self.is_synced = info["getInfoResponse"].get("isSynced", False)
             self.p2p_id = info["getInfoResponse"]["p2pId"]
             return info
 
