@@ -14,10 +14,19 @@ from dbsession import create_all
 from helper import KeyValueStore
 from htnd.HtndMultiClient import HtndMultiClient
 
+# DEBUG and INFO go to stdout, WARNING and above to stderr, so that a supervisor which
+# records the two streams with different priorities (journald, Docker) does not file every
+# progress line as an error.
+_stdout_handler = logging.StreamHandler(sys.stdout)
+_stdout_handler.addFilter(lambda record: record.levelno < logging.WARNING)
+_stderr_handler = logging.StreamHandler(sys.stderr)
+_stderr_handler.setLevel(logging.WARNING)
+
 logging.basicConfig(format="%(asctime)s::%(levelname)s::%(name)s::%(message)s",
                     level=logging.DEBUG if os.getenv("DEBUG", False) else logging.INFO,
                     handlers=[
-                        logging.StreamHandler()
+                        _stdout_handler,
+                        _stderr_handler
                     ]
                     )
 
