@@ -660,21 +660,16 @@ class BlocksProcessor(object):
                     # Check, that the transaction isn't prepared yet. Otherwise ignore
                     if not self.is_tx_id_in_queue(tx_id):
                         # Add transaction
-                        if transaction["subnetworkId"] == "0300000000000000000000000000000000000000":
-                            self.txs[tx_id] = Transaction(subnetwork_id=transaction["subnetworkId"],
-                                                    transaction_id=tx_id,
-                                                    hash=transaction["verboseData"]["hash"],
-                                                    mass=transaction["verboseData"].get("mass"),
-                                                    block_hash=[transaction["verboseData"]["blockHash"]],
-                                                    block_time=int(transaction["verboseData"]["blockTime"]),
-                                                    payload=transaction.get("payload"))
-                        else:
-                            self.txs[tx_id] = Transaction(subnetwork_id=transaction["subnetworkId"],
-                                                    transaction_id=tx_id,
-                                                    hash=transaction["verboseData"]["hash"],
-                                                    mass=transaction["verboseData"].get("mass"),
-                                                    block_hash=[transaction["verboseData"]["blockHash"]],
-                                                    block_time=int(transaction["verboseData"]["blockTime"]))
+                        # Keep the payload of every transaction that has one: data transactions
+                        # (subnetwork 03) and coinbase transactions (subnetwork 01), whose payload
+                        # names the miner. Native transactions have none and store NULL.
+                        self.txs[tx_id] = Transaction(subnetwork_id=transaction["subnetworkId"],
+                                                transaction_id=tx_id,
+                                                hash=transaction["verboseData"]["hash"],
+                                                mass=transaction["verboseData"].get("mass"),
+                                                block_hash=[transaction["verboseData"]["blockHash"]],
+                                                block_time=int(transaction["verboseData"]["blockTime"]),
+                                                payload=transaction.get("payload") or None)
                         # Log queued transaction details
                         outputs_count = len(transaction.get("outputs", []))
                         inputs_count = len(transaction.get("inputs", []))
