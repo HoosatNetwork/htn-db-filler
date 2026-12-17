@@ -17,4 +17,3 @@ class TxAddrMapping(Base):
 Index("idx_address_block_time", TxAddrMapping.address, TxAddrMapping.block_time)
 Index("idx_block_time", TxAddrMapping.block_time)
 Index("idx_tx_id", TxAddrMapping.transaction_id)
-Index("idx_tx_id_address_mapping", TxAddrMapping.transaction_id)

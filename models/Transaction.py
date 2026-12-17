@@ -19,12 +19,14 @@ class Transaction(Base):
 
 Index("block_time_idx", Transaction.block_time)
 Index("idx_accepting_block", Transaction.accepting_block_hash)
-Index("idx_block_hash", Transaction.block_hash)
+# GIN, not btree: a btree entry cannot hold the array of a transaction that is
+# included in about 40 or more blocks, and array lookups (@>, &&) need GIN anyway.
+Index("idx_block_hash", Transaction.block_hash, postgresql_using="gin")
 
 
 class TransactionOutput(Base):
     __tablename__ = 'transactions_outputs'
-    id = Column(Integer, primary_key=True)
+    id = Column(BigInteger, primary_key=True)
     transaction_id = Column(String)
     index = Column(Integer)
     amount = Column(BigInteger)
@@ -41,7 +43,7 @@ Index("tx_id_and_index", TransactionOutput.transaction_id, TransactionOutput.ind
 
 class TransactionInput(Base):
     __tablename__ = 'transactions_inputs'
-    id = Column(Integer, primary_key=True)
+    id = Column(BigInteger, primary_key=True)
     transaction_id = Column(String)
     index = Column(Integer)
 
