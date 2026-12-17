@@ -14,10 +14,19 @@ from dbsession import create_all
 from helper import KeyValueStore
 from htnd.HtndMultiClient import HtndMultiClient
 
+# DEBUG and INFO go to stdout, WARNING and above to stderr, so that a supervisor which
+# records the two streams with different priorities (journald, Docker) does not file every
+# progress line as an error.
+_stdout_handler = logging.StreamHandler(sys.stdout)
+_stdout_handler.addFilter(lambda record: record.levelno < logging.WARNING)
+_stderr_handler = logging.StreamHandler(sys.stderr)
+_stderr_handler.setLevel(logging.WARNING)
+
 logging.basicConfig(format="%(asctime)s::%(levelname)s::%(name)s::%(message)s",
                     level=logging.DEBUG if os.getenv("DEBUG", False) else logging.INFO,
                     handlers=[
-                        logging.StreamHandler()
+                        _stdout_handler,
+                        _stderr_handler
                     ]
                     )
 
@@ -48,6 +57,9 @@ client = HtndMultiClient(htnd_hosts)
 
 # A saved start point more than this many blue-score behind the newest block we already hold is stale.
 RESUME_MARGIN_BLUE_SCORE = int(os.getenv("RESUME_MARGIN_BLUE_SCORE", "1000"))
+
+# Seconds between two pings while waiting at start for a node that answers and is synced.
+START_WAIT_SECONDS = int(os.getenv("START_WAIT_SECONDS", "10"))
 
 
 async def resume_hash_if_bookmark_is_stale(bookmark_hash):
@@ -87,9 +99,17 @@ async def main():
     # initialize htnds
     await client.initialize_all()
 
-    while client.htnds[0].is_synced == False:
-        _logger.debug('Client not synced yet. Waiting...')
-        await asyncio.sleep(60)
+    # Wait until the first node reports that it is synced, and ask it again each round:
+    # is_synced only changes when the node is pinged. Also wait while no node has answered
+    # at all, for example because the node is still opening its database after a reboot.
+    while client.htnds[0].is_synced == False or all(k.is_synced is None for k in client.htnds):
+        if client.htnds[0].is_synced == False:
+            _logger.info('Node %s:%s is not synced yet. Asking again in %ss.',
+                         client.htnds[0].htnd_host, client.htnds[0].htnd_port, START_WAIT_SECONDS)
+        else:
+            _logger.info('No node has answered yet. Asking again in %ss.', START_WAIT_SECONDS)
+        await asyncio.sleep(START_WAIT_SECONDS)
+        await client.initialize_all()
 
     # find last acceptedTx's block hash, when restarting this tool
     start_hash = KeyValueStore.get("vspc_last_start_hash")

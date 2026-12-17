@@ -1,7 +1,7 @@
 import logging
 import os
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session as _Session
 
 _logger = logging.getLogger(__name__)
@@ -38,7 +38,17 @@ class SafeSession(_Session):
 session_maker = sessionmaker(bind=engine, class_=SafeSession, expire_on_commit=False)
 
 
+# The same number as in htn-rest-server, so the two programs also wait for each other.
+_CREATE_ALL_LOCK_KEY = 4282004200
+
+
 def create_all(drop=False):
-    if drop:
-        Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        # create_all first asks which tables exist and then creates the missing ones. Another
+        # program doing the same on an empty database at the same moment (the REST server, or
+        # a second filler such as a balance-only instance) makes one of the two fail. The
+        # advisory lock is held until this transaction ends, so they go one after another.
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CREATE_ALL_LOCK_KEY})
+        if drop:
+            Base.metadata.drop_all(conn)
+        Base.metadata.create_all(conn)
