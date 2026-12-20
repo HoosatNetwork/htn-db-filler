@@ -844,10 +844,23 @@ class BlocksProcessor(object):
             if updated_count:
                 _logger.info(f"Updated block_hash array for {updated_count} existing transactions (no insert needed)")
 
+        # A transaction that is stored may still lack its address mapping: the filler was ended,
+        # or lost the database, after the insert of the transaction and before the mapping insert
+        # of that run. From then on it counts as existing, and mapping runs only for newly
+        # inserted transactions, so it would stay off its addresses' pages for good.
+        if existing_tx_ids:
+            unmapped = await asyncio.to_thread(self._existing_without_mapping, list(existing_tx_ids))
+            if unmapped:
+                _logger.warning(f"{len(unmapped)} stored transactions have no address mapping "
+                                f"(an earlier run ended before it was written); mapping them now.")
+                all_tx_ids_to_map.extend(unmapped)
+
         # Only NEW txs remain in self.txs now
         remaining_tx_ids = list(self.txs.keys())
         if not remaining_tx_ids:
             _logger.info("No new transactions to insert (all were existing and had their block_hashes merged).")
+            if all_tx_ids_to_map:
+                await self._process_mapping_inserts_optimized(all_tx_ids_to_map)
             self.txs = {}
             self.txs_output = []
             self.txs_input = []
@@ -934,7 +947,7 @@ class BlocksProcessor(object):
                 # a transaction was not stored; see loop()
                 self.tx_commit_failed = True
 
-        # Mapping (only for newly inserted txs)
+        # Mapping (newly inserted txs, and stored ones found without mapping above)
         if all_tx_ids_to_map:
             await self._process_mapping_inserts_optimized(all_tx_ids_to_map)
 
@@ -942,6 +955,24 @@ class BlocksProcessor(object):
         self.txs = {}
         self.txs_output = []
         self.txs_input = []
+
+    @staticmethod
+    def _existing_without_mapping(tx_ids):
+        """Of the given stored transactions, those that have an output address but no row in
+        tx_id_address_mapping. Outputs and inputs of a transaction are mapped in one commit,
+        so a transaction has either all of its mapping rows or none."""
+        try:
+            with session_maker() as session:
+                rows = session.execute(text("""
+                    SELECT t.id FROM unnest(CAST(:tx_ids AS varchar[])) AS t(id)
+                    WHERE NOT EXISTS (SELECT 1 FROM tx_id_address_mapping m WHERE m.transaction_id = t.id)
+                      AND EXISTS (SELECT 1 FROM transactions_outputs o
+                                  WHERE o.transaction_id = t.id AND o.script_public_key_address IS NOT NULL)
+                """), {"tx_ids": tx_ids}).fetchall()
+            return [r[0] for r in rows]
+        except Exception as e:
+            _logger.warning(f"Could not look for stored transactions without address mapping: {e}")
+            return []
 
     async def _process_mapping_inserts_optimized(self, all_tx_ids):
         """Split mapping into simpler, faster operations; batches are independent and run
