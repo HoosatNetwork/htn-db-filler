@@ -13,6 +13,7 @@ from BalanceProcessor import BalanceProcessor
 from dbsession import create_all
 from helper import KeyValueStore
 from htnd.HtndMultiClient import HtndMultiClient
+from BalanceSeeder import BalanceSeeder
 
 # DEBUG and INFO go to stdout, WARNING and above to stderr, so that a supervisor which
 # records the two streams with different priorities (journald, Docker) does not file every
@@ -211,6 +212,12 @@ async def main():
                 refresh_every_seconds,
             )
             await asyncio.sleep(refresh_every_seconds)
+
+    # Once per database, add the addresses whose coins have not moved since before its first
+    # block. Runs beside the block processing and never stops it; see BalanceSeeder.
+    balance_seeding = None
+    if env_enable_balance:
+        balance_seeding = asyncio.create_task(BalanceSeeder(client, bap).run())
 
     # create instances of blocksprocessor and virtualchainprocessor.
     # When the guard above moved blocks_resume_hash ahead of start_hash, the VCP is anchored to
