@@ -10,6 +10,8 @@ from BlocksProcessor import BlocksProcessor
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
 from BalanceProcessor import BalanceProcessor
+import AddressTagsUpdater as address_tags
+from models.AddressTag import AddressTag  # so that create_all() below makes its table
 from dbsession import create_all
 from helper import KeyValueStore
 from htnd.HtndMultiClient import HtndMultiClient
@@ -293,6 +295,14 @@ if __name__ == '__main__':
             _logger.info('START_TX_ADDR_MAPPING_UPDATER not enabled: skipping legacy TxAddrMappingUpdater thread.')
         else:
             _logger.info('UPDATE_BALANCE_ONLY enabled: skipping TxAddrMappingUpdater thread.')
+
+    # Keep the address labels equal to the shared list. A balance-only instance runs next
+    # to a full one, which does it already.
+    if address_tags.URL and not update_balance_only:
+        threading.Thread(target=address_tags.AddressTagsUpdater().loop, daemon=True, name="AddressTagsUpdater").start()
+    else:
+        _logger.info('Address tags are not copied (%s).',
+                     'UPDATE_BALANCE_ONLY enabled' if address_tags.URL else 'ADDRESS_TAGS_URL is empty')
 
     _logger.info('Starting main thread now.')
 
