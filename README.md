@@ -45,6 +45,17 @@ The following environment variables can be set to customize the behavior of the 
    BALANCE_RETRY_MAX_ATTEMPTS=5
    ```
 
+7. **Address Labels:**
+   The filler copies the shared list of address labels (`tags/address-tags.csv` in
+   [htn-explorer](https://github.com/HoosatNetwork/htn-explorer/tree/main/tags)) into the
+   `address_tags` table at start and then once an hour, so the explorer's Addresses page
+   shows them. A list that cannot be fetched or does not pass the check leaves the table
+   as it is. Set another address or interval, or an empty address to turn it off:
+   ```
+   ADDRESS_TAGS_URL=https://raw.githubusercontent.com/HoosatNetwork/htn-explorer/main/tags/address-tags.csv
+   ADDRESS_TAGS_REFRESH_SECONDS=3600
+   ```
+
 ## Modifications & Improvements
 
 The following key modifications have been made to improve the functionality and efficiency of the database filler:
