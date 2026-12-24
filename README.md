@@ -11,6 +11,9 @@ The following environment variables can be set to customize the behavior of the 
    ```
    BATCH_PROCESSING=true
    ```
+   It is off when the variable is not set; the Docker image sets it. Only with batch
+   processing does the filler, after a run that was ended between storing transactions and
+   writing their address mapping, find those transactions at the next start and map them.
 
 2. **Set the Starting Point for Processing:**
    If you need to start processing from a specific block, specify the hash of the block:
@@ -55,6 +58,12 @@ The following environment variables can be set to customize the behavior of the 
    ADDRESS_TAGS_URL=https://raw.githubusercontent.com/HoosatNetwork/htn-explorer/main/tags/address-tags.csv
    ADDRESS_TAGS_REFRESH_SECONDS=3600
    ```
+   Set `ADDRESS_TAGS_URL=` (empty) in two cases:
+   - Another job already writes `address_tags` on this explorer (for example an own script
+     run by a timer). The filler replaces the whole table with the list, so there must be
+     only one writer.
+   - The explorer is not on mainnet. The check accepts `hoosat:` addresses only, so a list
+     for another network never passes and the table stays as it is.
 
 ## Modifications & Improvements
 
@@ -75,6 +84,13 @@ coins have not moved since before the first block in the database). No RPC call 
 so it is fetched from the node's P2P port, by default the host of `HTND_HOSTS_1` with the port after
 the RPC port. If the port cannot be reached the filler logs a warning, runs normally and tries again
 at the next start.
+
+Balance processing is off unless `BALANCE_ENABLED=true` is set, and without it this does not run.
+The filler's host must be able to reach the node's P2P port (42421 on mainnet), which is not the
+case when only the RPC port is open between them. The fetch takes about a minute; reading the
+balances of the missing addresses goes through the normal balance queue and can take some tens of
+minutes. Only after that is the database marked as done, so a restart before it fetches the list
+again.
 ```
 HTND_P2P_ADDRESS=127.0.0.1:42421
 SEED_BALANCES_FROM_UTXO_SET=false
