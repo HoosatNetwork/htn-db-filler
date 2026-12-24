@@ -97,6 +97,15 @@ class BalanceProcessor(object):
         if self._worker_thread and join_timeout is not None:
             self._worker_thread.join(timeout=join_timeout)
 
+    def has_worker(self) -> bool:
+        """Whether queued addresses are processed by the background worker."""
+        return self._threaded
+
+    def count_queued(self, addresses) -> int:
+        """How many of the addresses are queued or waiting for a retry."""
+        with self._pending_lock:
+            return sum(1 for a in addresses if a in self._pending_addrs or a in self._retry_timers)
+
     def enqueue_balance_updates(self, addresses: List[str] | None) -> None:
         """Queue addresses for balance refresh without blocking the event loop."""
         self._enqueue_addresses(addresses, reset_retries=True)

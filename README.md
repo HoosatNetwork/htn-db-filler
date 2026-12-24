@@ -55,3 +55,16 @@ The following key modifications have been made to improve the functionality and 
 4. **Balance Processing Support:** Added functionality for processing account balances and updating them when needed.
 
 With these improvements, the Hoosat Network Database Filler provides a more robust and flexible solution for managing blockchain data in a PostgreSQL environment.
+
+## Balances of Addresses Without a Transaction in the Database
+
+With `BALANCE_ENABLED=true` the filler asks its node once per database for the list of all unspent
+outputs and adds a balance for every address that holds coins but has no row yet (addresses whose
+coins have not moved since before the first block in the database). No RPC call returns that list,
+so it is fetched from the node's P2P port, by default the host of `HTND_HOSTS_1` with the port after
+the RPC port. If the port cannot be reached the filler logs a warning, runs normally and tries again
+at the next start.
+```
+HTND_P2P_ADDRESS=127.0.0.1:42421
+SEED_BALANCES_FROM_UTXO_SET=false
+```
