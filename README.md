@@ -20,6 +20,11 @@ The following environment variables can be set to customize the behavior of the 
    ```
    START_HASH=HASHVALUE
    ```
+   Without it the filler goes on from the start point it saved. A database without one starts at
+   the node's tip. A new, empty database whose balances are seeded from the node (see below; not
+   with `SEED_BALANCES_FROM_UTXO_SET=false` or `FIND_START_BLOCK=true`) starts at the node's pruning
+   point instead, some hours before the tip.
+
    **Note:** The HTN Database Filler is one of the first tools capable of crawling the blockchain from genesis (the first block) and storing it in the database in the Kaspaverse.
 
 3. **Enable Balance Processing:**

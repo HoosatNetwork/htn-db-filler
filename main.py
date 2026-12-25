@@ -98,6 +98,24 @@ async def resume_hash_if_bookmark_is_stale(bookmark_hash):
     return cand[0]
 
 
+def _is_true(name, default):
+    return os.getenv(name, default).lower() in ['true', '1', 't', 'y', 'yes']
+
+
+def seeds_balances():
+    """Whether this filler seeds the balances from the node's UTXO set (see BalanceSeeder)."""
+    return _is_true('BALANCE_ENABLED', 'False') and _is_true('SEED_BALANCES_FROM_UTXO_SET', 'True') \
+        and not _is_true('UPDATE_BALANCE_ONLY', 'False')
+
+
+def database_has_no_blocks():
+    from dbsession import session_maker
+    from models.Block import Block
+
+    with session_maker() as session:
+        return session.query(Block.hash).first() is None
+
+
 async def main():
     # initialize htnds
     await client.initialize_all()
@@ -125,6 +143,18 @@ async def main():
     if not start_hash:
         virtualParentHash = daginfo["getBlockDagInfoResponse"]["virtualParentHashes"][0]
         start_hash = virtualParentHash
+        # An empty database whose balances will be seeded starts at the node's pruning point
+        # instead: the seeding list is the UTXO set of that block, and only a database that
+        # holds the blocks since then knows every address paid after it (see BalanceSeeder).
+        # Saved at once, so that a restart before the first acceptance round does not start
+        # again at the tip and leave a hole.
+        pruning_point = daginfo["getBlockDagInfoResponse"].get("pruningPointHash")
+        if pruning_point and seeds_balances() and os.getenv('START_HASH') is None \
+                and not _is_true('FIND_START_BLOCK', 'False') and database_has_no_blocks():
+            _logger.info("New database: starting at the node's pruning point %s instead of its tip, "
+                         "so that the balance seeding is complete.", pruning_point)
+            start_hash = pruning_point
+            KeyValueStore.set("vspc_last_start_hash", start_hash)
 
     # if there is argument start_hash start with that instead of last acceptedTx or latest block.
     env_start_hash = os.getenv('START_HASH', None) # Default to None if not set
