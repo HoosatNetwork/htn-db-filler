@@ -38,6 +38,9 @@ class VirtualChainProcessor(object):
         """
         self.virtual_chain_response = None
         self.client = client
+        # The latest chain block whose entire past BlocksProcessor has already committed.
+        # Used to tell a historical DB gap (safe to skip past) apart from blocks not fetched yet.
+        self.committed_chain_block = None
 
         # Prefer explicit start_hash (string). Fall back to extracting from legacy start_block dict.
         if start_hash:
@@ -167,6 +170,9 @@ class VirtualChainProcessor(object):
                 _logger.info(f'VCP: chain in response runs from {parent_chain_blocks[0]} '
                              f'to {parent_chain_blocks[-1]} (start hash {self.start_hash})')
 
+                # Read before the lookup: a block that BlocksProcessor commits after it is not missing.
+                committed_chain_block = self.committed_chain_block
+
                 # DB work runs in a worker thread so it doesn't block the event loop (blocks processor, gRPC)
                 parent_chain_blocks_in_db = await asyncio.to_thread(self._blocks_in_db, parent_chain_blocks)
 
@@ -201,12 +207,34 @@ class VirtualChainProcessor(object):
                                  f'({b + len(batch)}/{len(accepted_ids)} chain blocks). '
                                  f'New start point {last_known_chain_block}')
 
+                advanced_past_missing = False
+                if last_known_chain_block is None and committed_chain_block is not None:
+                    # None of the returned chain blocks are in the database. With a bounded RPC
+                    # response (e.g. --rpc-max-chain-blocks=10000), keeping start_hash unchanged
+                    # loops forever if more than one page of chain blocks is missing in a row.
+                    # Advance to the last chain block received only once BlocksProcessor has
+                    # committed the whole past of a later block of the current chain, so refills
+                    # and live tip blocks are never skipped before they are stored.
+                    last_received = parent_chain_blocks[-1]
+                    committed = await self.__get_block(committed_chain_block)
+                    last_block = await self.__get_block(last_received)
+                    if (committed and last_block and committed["verboseData"].get("isChainBlock")
+                            and last_block["verboseData"].get("isChainBlock")
+                            and self.__blue_score(last_block) < self.__blue_score(committed)):
+                        await asyncio.to_thread(KeyValueStore.set, "vspc_last_start_hash", last_received)
+                        self.start_hash = last_received
+                        advanced_past_missing = True
+                        _logger.info(
+                            f'VCP: 0 of {len(parent_chain_blocks)} chain blocks are in database and '
+                            f'BlocksProcessor is past them; advancing start point to {last_received}'
+                        )
+
                 # Clear the current response
                 self.virtual_chain_response = None
 
                 if last_known_chain_block:
                     await asyncio.sleep(30)
-                else:
+                elif not advanced_past_missing:
                     # nothing to process yet; don't immediately re-request the same large chain
                     await asyncio.sleep(VCP_RETRY_DELAY_SECONDS)
 
@@ -255,22 +283,52 @@ class VirtualChainProcessor(object):
                 # The node doesn't know the start block (pruned, orphaned or from another node).
                 # Retrying with the same hash would never succeed, so pick a new start point.
                 await self.__recover_start_hash()
+            elif "off the selected parent chain" in message:
+                await self.__leave_abandoned_chain()
             else:
                 await asyncio.sleep(10)
 
-    async def __block_exists_on_node(self, block_hash):
+    async def __get_block(self, block_hash):
         resp = await self.client.request("getBlockRequest",
                                          {"hash": block_hash, "includeTransactions": False},
                                          timeout=10)
-        if resp is None:
-            return False
-        block_resp = resp.get("getBlockResponse", {})
-        if block_resp.get("error") is not None:
-            return False
-        block = block_resp.get("block")
+        block_resp = (resp or {}).get("getBlockResponse", {})
+        return None if block_resp.get("error") is not None else block_resp.get("block")
+
+    @staticmethod
+    def __blue_score(block):
+        return int(block["header"].get("blueScore", 0))
+
+    async def __block_exists_on_node(self, block_hash):
+        block = await self.__get_block(block_hash)
         if not block:
             return False
         return block.get("verboseData", {}).get("isHeaderOnly") is not True
+
+    async def __leave_abandoned_chain(self):
+        """
+        The node refuses to list the chain blocks that were removed since the start block, because
+        there are too many of them. Walk down that abandoned chain to the block where it left the
+        current one, undo what its blocks accepted, and go on from there.
+        """
+        removed = []
+        block_hash = self.start_hash
+        while True:
+            block = await self.__get_block(block_hash)
+            if not block:
+                _logger.warning(f'VCP: could not read block {block_hash} of the abandoned chain. Retrying later.')
+                await asyncio.sleep(10)
+                return
+            if block["verboseData"].get("isChainBlock"):
+                break
+            removed.append(block_hash)
+            block_hash = block["verboseData"]["selectedParentHash"]
+
+        total = await asyncio.to_thread(self._reject_blocks, removed)
+        _logger.warning(f'VCP: start hash {self.start_hash} is on an abandoned chain of {len(removed)} blocks. '
+                        f'Set is_accepted=False for {total} TXs. Switching to {block_hash}.')
+        self.start_hash = block_hash
+        await asyncio.to_thread(KeyValueStore.set, "vspc_last_start_hash", block_hash)
 
     async def __recover_start_hash(self):
         """
