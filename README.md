@@ -65,6 +65,34 @@ The following environment variables can be set to customize the behavior of the 
    - The explorer is not on mainnet. The check accepts `hoosat:` addresses only, so a list
      for another network never passes and the table stays as it is.
 
+8. **Balances of 24 Hours Ago:**
+   The filler keeps the `balances_yesterday` table equal to the balances of 24 hours ago.
+   htn-rest-server reads that table for the 24H CHANGE column of the explorer's Addresses page.
+   Once an hour, at the full hour (UTC), the filler writes the addresses whose balance has
+   changed during the hour to `balance_changes`, and moves the changes that are 24 hours old
+   from there into `balances_yesterday`. The table is therefore 24 to 25 hours behind at any
+   time of day, and a round touches only the few addresses that were used.
+   On a database where the table is empty the first round copies all balances, once they have
+   been seeded from the node (see below; or as soon as there are balances when the seeding is
+   turned off or not done a day after the start). The column then shows the change since that
+   moment until a day has passed. A round waits while the newest block in the database is
+   more than 10 minutes old, so after a pause it runs when the filler has caught up.
+   ```
+   BALANCES_YESTERDAY_COPY=true
+   ```
+   - Not set: the filler fills the table, unless it already has rows when the filler first has
+     balances and has never filled it itself. Then another job fills it (for example a cron job
+     with `scripts/snapshot_balances_yesterday.sh` of htn-rest-server); the filler logs that
+     once and leaves the table alone. An empty table is taken over, so do not install such a
+     job next to a filler that fills it: there must be only one writer. To keep an own job, set
+     `false`.
+   - `true`: the filler always fills the table. Remove the other job first. The rows that are
+     there stay as the starting point and are 24 hours behind a day later. A database restored
+     from a dump of an explorer that filled the table with its own job has rows but no record
+     of the filler's rounds (the row `balances_yesterday_copied` in `vars`), so it needs `true`
+     as well.
+   - `false`: the filler never fills the table.
+
 ## Modifications & Improvements
 
 The following key modifications have been made to improve the functionality and efficiency of the database filler:
