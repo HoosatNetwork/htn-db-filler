@@ -249,6 +249,9 @@ class BlocksProcessor(object):
         # once a window is confirmed served/exhausted, unlike a per-block hash from inside that
         # window -- used as the crash-restart point instead, see loop() below.
         self.current_low_hash = None
+        # Whether current_low_hash is a chain block. VCP gets the latest such hash whose whole
+        # past is committed.
+        self.current_low_is_chain_block = False
 
         # tx ids whose address mapping batch gave up after both attempts; retried on the next
         # mapping run instead of being lost for good (see _process_mapping_inserts_optimized).
@@ -315,6 +318,8 @@ class BlocksProcessor(object):
                     # hash is such a block: blockiter only moves to it after its past was
                     # yielded, and with nothing left queued all of that is stored.
                     self.last_committed_hash = self.current_low_hash
+                    if self.current_low_is_chain_block:
+                        self.vcp.committed_chain_block = self.current_low_hash
                 asyncio.create_task(self.handle_blocks_committed())
                 # Update balances whenever a cluster is committed, not only at tip
                 if self.env_enable_balance != False:
@@ -591,6 +596,7 @@ class BlocksProcessor(object):
             # are not in the window, and on a first start it is the block the VCP starts
             # from. Blocks committed already are not yielded again (RecentBlocks).
             window = list(zip(block_hashes, blocks))
+            self.current_low_is_chain_block = block_hashes[0] == low_hash and _is_chain_block(blocks[0])
             window = window[:1] + sorted(window[1:], key=_blue_work_key)
             for blockHash, block_data in window:
                 if blockHash in self.recent_blocks:
