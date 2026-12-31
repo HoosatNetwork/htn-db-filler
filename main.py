@@ -11,7 +11,9 @@ from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
 from BalanceProcessor import BalanceProcessor
 import AddressTagsUpdater as address_tags
+import BalancesYesterdayUpdater as balances_yesterday
 from models.AddressTag import AddressTag  # so that create_all() below makes its table
+from models.BalanceYesterday import BalanceYesterday, BalanceChange  # so that create_all() below makes their tables
 from dbsession import create_all
 from helper import KeyValueStore
 from htnd.HtndMultiClient import HtndMultiClient
@@ -340,6 +342,16 @@ if __name__ == '__main__':
     else:
         _logger.info('Address tags are not copied (%s).',
                      'UPDATE_BALANCE_ONLY enabled' if address_tags.URL else 'ADDRESS_TAGS_URL is empty')
+
+    # Keep balances_yesterday 24 hours behind the balances. A balance-only instance runs next
+    # to a full one, which does it already.
+    if balances_yesterday.ENABLED and not update_balance_only:
+        threading.Thread(target=balances_yesterday.BalancesYesterdayUpdater().loop, daemon=True,
+                         name="BalancesYesterdayUpdater").start()
+    else:
+        _logger.info('balances_yesterday is not filled (%s).',
+                     'UPDATE_BALANCE_ONLY enabled' if balances_yesterday.ENABLED
+                     else 'BALANCES_YESTERDAY_COPY is false')
 
     _logger.info('Starting main thread now.')
 
