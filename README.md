@@ -20,6 +20,11 @@ The following environment variables can be set to customize the behavior of the 
    ```
    START_HASH=HASHVALUE
    ```
+   Without it the filler goes on from the start point it saved. A database without one starts at
+   the node's tip. A new, empty database whose balances are seeded from the node (see below; not
+   with `SEED_BALANCES_FROM_UTXO_SET=false` or `FIND_START_BLOCK=true`) starts at the node's pruning
+   point instead, some hours before the tip.
+
    **Note:** The HTN Database Filler is one of the first tools capable of crawling the blockchain from genesis (the first block) and storing it in the database in the Kaspaverse.
 
 3. **Enable Balance Processing:**
@@ -82,16 +87,27 @@ With `BALANCE_ENABLED=true` the filler asks its node once per database for the l
 outputs and adds a balance for every address that holds coins but has no row yet (addresses whose
 coins have not moved since before the first block in the database). No RPC call returns that list,
 so it is fetched from the node's P2P port, by default the host of `HTND_HOSTS_1` with the port after
-the RPC port. If the port cannot be reached the filler logs a warning, runs normally and tries again
-at the next start.
+the RPC port. If the node does not send the list (the port cannot be reached, or the node is busy
+right after its pruning point has moved) the filler logs a warning, runs normally and asks again
+every `BALANCE_SEED_RETRY_SECONDS`.
+
+The list is the node's UTXO set at its pruning point, which is some hours behind the tip. An address
+that was first paid after the pruning point is not in it, and the filler only knows such an address
+if the database holds the blocks since then. So the list is fetched once the database reaches back
+to the node's pruning point and the filler is at the tip, and the addresses paid in the stored
+transactions since the pruning point are looked up with it. A database that starts at the tip gets
+there 8 to 12 hours after its first start on mainnet; until then the balances of addresses without
+a transaction in the database are missing. A database that was marked as done before it reached
+back to its list (by a version that did not wait) is seeded once more.
 
 Balance processing is off unless `BALANCE_ENABLED=true` is set, and without it this does not run.
 The filler's host must be able to reach the node's P2P port (42421 on mainnet), which is not the
-case when only the RPC port is open between them. The fetch takes about a minute; reading the
-balances of the missing addresses goes through the normal balance queue and can take some tens of
-minutes. Only after that is the database marked as done, so a restart before it fetches the list
-again.
+case when only the RPC port is open between them. The fetch takes some minutes (about six on mainnet
+in December 2026); reading the balances of the missing addresses goes through the normal balance
+queue and can take some tens of minutes. Only after that is the database marked as done, so a
+restart before it fetches the list again.
 ```
 HTND_P2P_ADDRESS=127.0.0.1:42421
 SEED_BALANCES_FROM_UTXO_SET=false
+BALANCE_SEED_RETRY_SECONDS=600
 ```

@@ -8,27 +8,47 @@ lists them, but the node sends the whole list to a peer that syncs from it, so t
 for it once over the P2P port, takes the addresses and reads the balance of each missing one
 over RPC like any other balance. From then on the transactions keep them current.
 
-The list is the UTXO set of the node's pruning point, hours behind the tip. That does not
-matter here: it is only used to find addresses, the balances come from the node as of now. An
-address that has spent everything since the pruning point gets a row with balance 0; an address
-that first received coins after the pruning point is found by the filler itself."""
+The list is the UTXO set of the node's pruning point, hours behind the tip. The balances do
+not depend on that: the list is only used to find addresses, the balances come from the node
+as of now. An address that has spent everything since the pruning point gets a row with
+balance 0.
+
+An address that first received coins after the pruning point is not in the list. It is in
+the database, but only if the database holds the blocks since the pruning point. So the list
+is taken once the database holds the pruning point block and the block processing is at the
+tip, and the addresses paid in the stored transactions since the pruning point are added to
+it. A database that starts at the node's tip gets there when the pruning point has moved
+past its first block, some hours after the first start (8 to 12 on mainnet)."""
 import asyncio
 import logging
 import os
 import time
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from dbsession import session_maker
 from helper import KeyValueStore
 from htnd.address import prefix_of_network, script_to_address
 from htnd.HtndP2PClient import HtndP2PClient, HtndP2PError
+from htnd.HtndThread import HtndCommunicationError
 from models.Balance import Balance
+from models.Block import Block
 
 _logger = logging.getLogger(__name__)
 
-# Set to the pruning point hash of the list once every address of it has a balance row.
+# Set to the pruning point hash of the list once every address of it has a balance row. A
+# database that does not hold that block was seeded before it reached back to the list, by a
+# version that did not wait for that, and is seeded again.
 SEEDED_KEY = "balances_seeded_from_utxo_set"
+
+# Block times are not strictly in the order of the blocks: transactions up to this many
+# milliseconds before the pruning point block count as paid since then.
+PAID_SINCE_MARGIN_MS = 600_000
+
+# Seconds before the list is asked for again after the node did not send it, and before the
+# seeding starts again after a database error.
+FETCH_RETRY_SECONDS = float(os.getenv("BALANCE_SEED_RETRY_SECONDS", "600"))
 
 
 def _is_true(value):
@@ -52,21 +72,29 @@ class BalanceSeeder(object):
         self.poll_seconds = float(os.getenv("BALANCE_SEED_POLL_SECONDS", "30"))
 
     async def run(self):
-        """Seed once per database. Never raises: when the list cannot be fetched the filler
-        runs as before and the next start tries again."""
+        """Seed once per database. Never raises: the filler runs as before whatever happens
+        here. After a database error it starts again; anything else is left to the next start."""
         try:
             if not _is_true(os.getenv("SEED_BALANCES_FROM_UTXO_SET", "True")):
                 return
-            if KeyValueStore.get(SEEDED_KEY):
-                return
-            await self._seed()
+            while True:
+                try:
+                    seeded = await asyncio.to_thread(KeyValueStore.get, SEEDED_KEY)
+                    if seeded and await asyncio.to_thread(self._stored, [seeded]):
+                        return
+                    if seeded:
+                        _logger.info("Balance seeding: this database does not hold pruning point %s, whose "
+                                     "UTXO set it was seeded from, so addresses first paid between the two "
+                                     "can be missing. Seeding again.", seeded)
+                    await self._seed()
+                    return
+                except SQLAlchemyError as e:
+                    # The wait can take hours, long enough to meet a restart of the database.
+                    _logger.warning("Balance seeding: database error (%s); starting again in %.0fs.",
+                                    e, FETCH_RETRY_SECONDS)
+                    await asyncio.sleep(FETCH_RETRY_SECONDS)
         except asyncio.CancelledError:
             raise
-        except HtndP2PError as e:
-            _logger.warning("Balance seeding: could not fetch the UTXO set from the node's P2P port (%s). "
-                            "Balances of addresses without a transaction in this database stay missing; "
-                            "the next start tries again. Set HTND_P2P_ADDRESS if the port is elsewhere, or "
-                            "SEED_BALANCES_FROM_UTXO_SET=false to turn this off.", e)
         except Exception:
             _logger.exception("Balance seeding failed; the next start tries again.")
 
@@ -74,9 +102,36 @@ class BalanceSeeder(object):
         node = self.client.htnds[0]
         host, port = p2p_address_of(node.htnd_host, node.htnd_port)
 
-        pruning_point, addresses = await self._fetch_addresses(host, port)
+        failures = 0
+        while True:
+            await self._wait_until_covered()
+            try:
+                pruning_point, addresses = await self._fetch_addresses(host, port)
+            except (HtndP2PError, HtndCommunicationError) as e:
+                # Also right after the pruning point has moved: the node does not send its
+                # UTXO set while it is still updating it.
+                failures += 1
+                log = _logger.warning if failures == 1 else _logger.info
+                log("Balance seeding: could not fetch the UTXO set from the node's P2P port %s:%s (%s). "
+                    "Balances of addresses without a transaction in this database stay missing; asking "
+                    "again in %.0fs. Set HTND_P2P_ADDRESS if the port is elsewhere, or "
+                    "SEED_BALANCES_FROM_UTXO_SET=false to turn this off.", host, port, e, FETCH_RETRY_SECONDS)
+                await asyncio.sleep(FETCH_RETRY_SECONDS)
+                continue
+            # The fetch asks for the pruning point itself; it can be a later one than the one
+            # the wait has checked.
+            if await asyncio.to_thread(self._stored, [pruning_point]):
+                break
 
-        missing = self._without_balance_row(addresses)
+        # An address first paid after the pruning point is not in the list. Its transaction is
+        # in the database, but its balance row is not when the filler was stopped before the
+        # balance was read (that queue is in memory), or ran without BALANCE_ENABLED then.
+        paid_since = await asyncio.to_thread(self._paid_since, pruning_point)
+        _logger.info("Balance seeding: %s addresses were paid in the transactions stored since the "
+                     "pruning point.", len(paid_since))
+        addresses |= paid_since
+
+        missing = await asyncio.to_thread(self._without_balance_row, addresses)
         _logger.info("Balance seeding: %s of the %s addresses have no balance row.", len(missing), len(addresses))
 
         if missing:
@@ -93,6 +148,55 @@ class BalanceSeeder(object):
 
         KeyValueStore.set(SEEDED_KEY, pruning_point)
         _logger.info("Balance seeding: done, every address of the UTXO set has a balance row.")
+
+    @staticmethod
+    def _stored(block_hashes):
+        """Whether the database holds every one of these blocks."""
+        with session_maker() as session:
+            found = session.execute(select(Block.hash).where(Block.hash.in_(block_hashes))).scalars().all()
+        return len(found) == len(set(block_hashes))
+
+    @staticmethod
+    def _paid_since(block_hash):
+        """The addresses paid by the stored transactions since this block."""
+        with session_maker() as session:
+            since = session.execute(text("SELECT min(block_time) FROM transactions "
+                                         "WHERE block_hash @> ARRAY[:hash]::varchar[]"),
+                                    {"hash": block_hash}).scalar()
+            if since is None:
+                return set()
+            return set(session.execute(
+                text("SELECT DISTINCT o.script_public_key_address "
+                     "FROM transactions t JOIN transactions_outputs o ON o.transaction_id = t.transaction_id "
+                     "WHERE t.block_time >= :since AND o.script_public_key_address IS NOT NULL"),
+                {"since": since - PAID_SINCE_MARGIN_MS}).scalars())
+
+    async def _wait_until_covered(self):
+        """Wait until the database holds the node's pruning point block and the block
+        processing is at the tip. The list is the UTXO set of that block, so only then has the
+        filler seen every address that was paid after it. At the tip, because a pruned node
+        deletes the blocks below a new pruning point: a filler that is still catching up
+        below it gets them without their transactions."""
+        tip = None
+        told = False
+        while True:
+            try:
+                daginfo = await self.client.request("getBlockDagInfoRequest", {})
+            except HtndCommunicationError:
+                daginfo = None
+            info = (daginfo or {}).get("getBlockDagInfoResponse", {})
+            pruning_point = info.get("pruningPointHash")
+            # The tip of the previous round: stored by now unless the filler is catching up.
+            if pruning_point and tip:
+                if await asyncio.to_thread(self._stored, [pruning_point, tip]):
+                    return
+                if not told:
+                    _logger.info("Balance seeding: waiting until the database holds the blocks from the node's "
+                                 "pruning point %s to the tip. On a database that started at the tip that "
+                                 "takes some hours.", pruning_point)
+                    told = True
+            tip = (info.get("virtualParentHashes") or [None])[0]
+            await asyncio.sleep(self.poll_seconds)
 
     async def _fetch_addresses(self, host, port):
         """(pruning point hash, addresses that hold an unspent output at it)."""
